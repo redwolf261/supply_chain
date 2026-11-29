@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { EmptyState, Field, PageHead, Tile } from '../components/Common';
-import { NetworkGraph } from '../components/NetworkGraph';
-import { useApp } from '../hooks/useApp';
+import { NetworkGraph, type Selection } from '../components/NetworkGraph';
+import { GeographicMap } from '../components/GeographicMap';
+import { useApp, NO_HIGHLIGHT } from '../hooks/useApp';
 import { buildEvent, EVENT_LABELS, needsPercent, targetsFor, type EventKind } from '../utils/disruptionOptions';
 import { money, percent } from '../utils/format';
 
@@ -14,6 +15,8 @@ export function DisruptionPage() {
   const [target, setTarget] = useState<string>('');
   const [pct, setPct] = useState(50);
   const [playback, setPlayback] = useState<Playback>('idle');
+  const [viewMode, setViewMode] = useState<'map' | 'topology'>('map');
+  const [selectedNodeOrEdge, setSelectedNodeOrEdge] = useState<Selection>(null);
   const stepRef = useRef(step);
   stepRef.current = step;
 
@@ -116,8 +119,31 @@ export function DisruptionPage() {
       </div>
 
       <div style={{ height: 16 }} />
-      <NetworkGraph network={snapshot.network} height="auto"
-        fitKey={`${snapshot.scenario.name}:${snapshot.network.nodes.length}`} />
+      <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+        <div className="seg" role="group" aria-label="Disruption visualization mode">
+          <button className={viewMode === 'map' ? 'on' : ''} onClick={() => setViewMode('map')}>
+            🗺️ Geographic Map
+          </button>
+          <button className={viewMode === 'topology' ? 'on' : ''} onClick={() => setViewMode('topology')}>
+            ◎ Topology Flowchart
+          </button>
+        </div>
+        <span className="faint">Click any facility or corridor on the map to disrupt or restore it directly.</span>
+      </div>
+      {viewMode === 'map' ? (
+        <GeographicMap
+          network={snapshot.network}
+          selected={selectedNodeOrEdge}
+          onSelect={setSelectedNodeOrEdge}
+          highlight={NO_HIGHLIGHT}
+          onApplyEvent={(ev) => void applyEvent(ev)}
+          busy={busy}
+          fitKey={`${snapshot.scenario.name}:${snapshot.network.nodes.length}`}
+        />
+      ) : (
+        <NetworkGraph network={snapshot.network} height="auto"
+          fitKey={`${snapshot.scenario.name}:${snapshot.network.nodes.length}`} />
+      )}
     </>
   );
 }

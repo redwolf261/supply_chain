@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { EmptyState, Field, PageHead, Tile } from '../components/Common';
 import { NetworkGraph } from '../components/NetworkGraph';
+import { GeographicMap } from '../components/GeographicMap';
 import { useApp } from '../hooks/useApp';
 import type { DijkstraResult, MaxFlowResult, MetricsDto, PlanDto, RunResponse, TraversalResult } from '../types/api';
 import { labView } from '../utils/labHighlight';
@@ -97,6 +98,7 @@ export function LabPage() {
   const lambda = config.lambda;
   const setLambda = (val: number) => updateConfig({ lambda: val });
   const [threshold, setThreshold] = useState(0.9);
+  const [viewMode, setViewMode] = useState<'map' | 'topology'>('map');
   const [last, setLast] = useState<RunResponse | null>(null);
 
   const info = catalog.find((a) => a.id === algorithm);
@@ -201,9 +203,25 @@ export function LabPage() {
         <div className="stack">
           {view ? (
             <>
-              <div className="card"><h2>Decision visualisation</h2>
-                <p className="muted" style={{ margin: 0 }}>{view.highlight.label || 'Flows of this result'}. Edge labels show flow/capacity · cost.</p></div>
-              <NetworkGraph network={view.network} highlight={view.highlight} fitKey={`${last?.algorithm}:${last?.runtimeMs}`} />
+              <div className="card">
+                <div className="card-head">
+                  <h2>Decision visualisation</h2>
+                  <div className="seg" role="group" aria-label="Algorithm visualization mode">
+                    <button className={viewMode === 'map' ? 'on' : ''} onClick={() => setViewMode('map')}>
+                      🗺️ Geographic Map
+                    </button>
+                    <button className={viewMode === 'topology' ? 'on' : ''} onClick={() => setViewMode('topology')}>
+                      ◎ Topology Flowchart
+                    </button>
+                  </div>
+                </div>
+                <p className="muted" style={{ margin: 0 }}>{view.highlight.label || 'Flows of this result'}. Edge labels show flow/capacity · cost.</p>
+              </div>
+              {viewMode === 'map' ? (
+                <GeographicMap network={view.network} highlight={view.highlight} fitKey={`${last?.algorithm}:${last?.runtimeMs}`} />
+              ) : (
+                <NetworkGraph network={view.network} highlight={view.highlight} fitKey={`${last?.algorithm}:${last?.runtimeMs}`} />
+              )}
             </>
           ) : (
             <div className="card empty"><h2>No result yet</h2><p>Run an algorithm to see its decisions drawn on the network.</p></div>

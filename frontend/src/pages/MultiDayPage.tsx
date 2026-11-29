@@ -359,6 +359,7 @@ export function MultiDayPage() {
                       selected={selected}
                       onSelect={setSelected}
                       highlight={NO_HIGHLIGHT}
+                      fitKey={`${result.scenario.name}-${focusRun.policy}`}
                     />
                   ) : (
                     <NetworkGraph network={network} fitKey={`${result.scenario.name}-${focusRun.policy}-${day}`} />

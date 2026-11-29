@@ -205,6 +205,7 @@ export function NetworkPage() {
             highlight={highlight}
             onApplyEvent={(ev) => void applyEvent(ev)}
             busy={busy}
+            fitKey={`${snapshot.scenario.name}:${snapshot.network.nodes.length}`}
           />
         ) : (
           <NetworkGraph

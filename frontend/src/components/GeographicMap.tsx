@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, useRef } from 'react';
-import { MapContainer, TileLayer, Marker, Popup, Polyline, Tooltip, useMap } from 'react-leaflet';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { MapContainer, TileLayer, Marker, Popup, Polyline, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import type { EdgeDto, NetworkDto, NodeDto } from '../types/api';
@@ -8,101 +8,26 @@ import type { Selection } from './NetworkGraph';
 import { NODE_TYPE_COLOR, NODE_TYPE_LETTER } from '../utils/colors';
 import { percent, titleCase } from '../utils/format';
 import { BOTTLENECK_UTILISATION } from './NetworkGraph';
+import {
+  curvedArcPoints,
+  fetchOsrmRoute,
+  getCachedOsrmRoute,
+  getNodeGeo,
+  haversineKm,
+  routeCacheKey,
+  traceNodeJourney,
+  type GeoLocation,
+  type TracedJourney,
+} from '../utils/geo';
 
-export interface GeoLocation {
-  lat: number;
-  lng: number;
-  city: string;
-}
-
-// Canonical logistics hub coordinates across major freight corridors
-export const CANONICAL_HUBS: Record<string, GeoLocation> = {
-  // Suppliers / Manufacturing
-  'S1': { lat: 22.4707, lng: 70.0577, city: 'Jamnagar' },
-  'S2': { lat: 18.5204, lng: 73.8567, city: 'Pune' },
-  'S3-backup': { lat: 13.0827, lng: 80.2707, city: 'Chennai' },
-  'S3': { lat: 13.0827, lng: 80.2707, city: 'Chennai' },
-  'S4': { lat: 22.8046, lng: 86.2029, city: 'Jamshedpur' },
-  'S5': { lat: 21.1702, lng: 72.8311, city: 'Surat' },
-  'S6': { lat: 17.6868, lng: 83.2185, city: 'Visakhapatnam' },
-
-  // Warehouses
-  'W1': { lat: 21.1458, lng: 79.0882, city: 'Nagpur (Central Hub)' },
-  'W2': { lat: 17.3850, lng: 78.4867, city: 'Hyderabad' },
-  'W3': { lat: 22.7196, lng: 75.8577, city: 'Indore' },
-  'W4': { lat: 23.2599, lng: 77.4126, city: 'Bhopal' },
-
-  // Distribution Centers
-  'D1': { lat: 12.9716, lng: 77.5946, city: 'Bangalore DC' },
-  'D2': { lat: 19.0760, lng: 72.8777, city: 'Mumbai DC' },
-  'D3': { lat: 28.7041, lng: 77.1025, city: 'Delhi NCR DC' },
-  'D4': { lat: 22.5726, lng: 88.3639, city: 'Kolkata DC' },
-
-  // Customers
-  'C1': { lat: 23.0225, lng: 72.5714, city: 'Ahmedabad' },
-  'C2': { lat: 9.9312, lng: 76.2673, city: 'Kochi' },
-  'C3': { lat: 11.0168, lng: 76.9558, city: 'Coimbatore' },
-  'C4': { lat: 26.9124, lng: 75.7873, city: 'Jaipur' },
-  'C5': { lat: 26.8467, lng: 80.9462, city: 'Lucknow' },
-  'C6': { lat: 30.7333, lng: 76.7794, city: 'Chandigarh' },
-  'C7': { lat: 25.5941, lng: 85.1376, city: 'Patna' },
-  'C8': { lat: 19.8762, lng: 75.3433, city: 'Aurangabad' },
-  'C9': { lat: 15.3647, lng: 75.1240, city: 'Hubli' },
-  'C10': { lat: 12.2958, lng: 76.6394, city: 'Mysore' },
-};
-
-function getFallbackCoordinates(node: NodeDto, index: number, totalInType: number): GeoLocation {
-  const seed = (node.id * 17 + index * 31) % 1000;
-  const jitterLat = ((seed % 100) - 50) * 0.04;
-  const jitterLng = (((seed * 7) % 100) - 50) * 0.05;
-
-  switch (node.type) {
-    case 'supplier':
-    case 'factory': {
-      const baseLats = [21.5, 23.0, 19.0, 13.5, 22.5, 17.5];
-      const baseLngs = [70.5, 72.5, 74.0, 80.0, 86.0, 83.0];
-      const idx = index % baseLats.length;
-      return { lat: baseLats[idx] + jitterLat, lng: baseLngs[idx] + jitterLng, city: `${node.name} (Industrial Hub)` };
-    }
-    case 'warehouse': {
-      const baseLats = [21.2, 17.4, 22.8, 23.3, 20.0];
-      const baseLngs = [79.1, 78.5, 75.9, 77.4, 77.0];
-      const idx = index % baseLats.length;
-      return { lat: baseLats[idx] + jitterLat, lng: baseLngs[idx] + jitterLng, city: `${node.name} (Logistics Hub)` };
-    }
-    case 'distribution_center': {
-      const baseLats = [13.0, 19.1, 28.6, 22.6, 17.4];
-      const baseLngs = [77.6, 73.0, 77.2, 88.4, 78.5];
-      const idx = index % baseLats.length;
-      return { lat: baseLats[idx] + jitterLat, lng: baseLngs[idx] + jitterLng, city: `${node.name} (Fulfillment Hub)` };
-    }
-    case 'customer':
-    default: {
-      const angle = (index / Math.max(1, totalInType)) * 2 * Math.PI;
-      const radius = 5.0 + ((seed % 30) * 0.1);
-      return {
-        lat: 20.5 + Math.sin(angle) * radius + jitterLat,
-        lng: 78.0 + Math.cos(angle) * radius + jitterLng,
-        city: `${node.name} (Demand Center)`,
-      };
-    }
-  }
-}
-
-export function getNodeGeo(node: NodeDto, allNodes: NodeDto[]): GeoLocation {
-  if (CANONICAL_HUBS[node.name]) {
-    return CANONICAL_HUBS[node.name];
-  }
-  const sameType = allNodes.filter((n) => n.type === node.type);
-  const index = sameType.findIndex((n) => n.id === node.id);
-  return getFallbackCoordinates(node, Math.max(0, index), sameType.length);
-}
+export { CANONICAL_HUBS, getNodeGeo, traceNodeJourney, type GeoLocation, type TracedJourney } from '../utils/geo';
 
 function createCustomIcon(node: NodeDto, isSelected: boolean, isHighlighted: boolean, isTraced: boolean) {
   const color = NODE_TYPE_COLOR[node.type];
   const letter = NODE_TYPE_LETTER[node.type];
   const isFailed = !node.active;
   const isBackup = node.isBackup;
+  const unmet = node.type === 'customer' ? Math.round(node.unmetDemand ?? 0) : 0;
   const size = isSelected || isHighlighted || isTraced ? 38 : 30;
 
   const html = `
@@ -127,9 +52,10 @@ function createCustomIcon(node: NodeDto, isSelected: boolean, isHighlighted: boo
     ">
       ${letter}
       ${isFailed ? `<div style="position: absolute; top: -4px; right: -4px; background: #991b1b; color: white; border-radius: 50%; width: 14px; height: 14px; font-size: 10px; display: grid; place-items: center;">✕</div>` : ''}
+      ${unmet > 0 ? `<div style="position: absolute; top: -6px; left: -10px; background: #dc2626; color: white; border: 1.5px solid #fff; border-radius: 999px; padding: 0 5px; height: 15px; font-size: 9px; font-weight: 800; display: flex; align-items: center; white-space: nowrap; box-shadow: 0 2px 6px rgba(0,0,0,0.4);">!${unmet}</div>` : ''}
       <div style="
         position: absolute;
-        bottom: -18px;
+        bottom: ${node.meta ? '-28px' : '-18px'};
         left: 50%;
         transform: translateX(-50%);
         background: rgba(15, 23, 42, 0.88);
@@ -140,8 +66,11 @@ function createCustomIcon(node: NodeDto, isSelected: boolean, isHighlighted: boo
         white-space: nowrap;
         pointer-events: none;
         border: 1px solid rgba(255,255,255,0.15);
+        text-align: center;
+        line-height: 1.25;
       ">
-        ${node.name}
+        <div>${node.name}</div>
+        ${node.meta ? `<div style="font-size: 9px; color: #93c5fd;">${node.meta}</div>` : ''}
       </div>
     </div>
   `;
@@ -155,97 +84,141 @@ function createCustomIcon(node: NodeDto, isSelected: boolean, isHighlighted: boo
   });
 }
 
-function MapAutoBounds({ nodes }: { nodes: NodeDto[] }) {
+function MapAutoBounds({ nodes, fitKey }: { nodes: NodeDto[]; fitKey?: string }) {
   const map = useMap();
+  const lastSigRef = useRef<string>('');
+  const nodeIdsSig = useMemo(() => nodes.map((n) => n.id).sort((a, b) => a - b).join(','), [nodes]);
+  const sig = fitKey ? `${fitKey}::${nodeIdsSig}` : nodeIdsSig;
+
   useEffect(() => {
-    if (nodes.length === 0) return;
-    const bounds = L.latLngBounds(nodes.map((n) => {
-      const geo = getNodeGeo(n, nodes);
-      return [geo.lat, geo.lng];
-    }));
+    if (nodes.length === 0 || sig === lastSigRef.current) return;
+    lastSigRef.current = sig;
+    const bounds = L.latLngBounds(
+      nodes.map((n) => {
+        const geo = getNodeGeo(n, nodes);
+        return [geo.lat, geo.lng];
+      }),
+    );
     map.fitBounds(bounds, { padding: [40, 40], maxZoom: 8 });
-  }, [map, nodes]);
+  }, [map, nodes, sig]);
+
   return null;
 }
 
-export interface TracedJourney {
-  targetNode: NodeDto;
-  nodeIds: Set<number>;
-  edgeIds: Set<number>;
-  stages: { from: NodeDto; to: NodeDto; edge: EdgeDto }[];
-  totalTransitHours: number;
-  totalCostPerUnit: number;
+interface ParticleRoute {
+  edge: EdgeDto;
+  points: [number, number][];
+  color: string;
+  speed: number;
+  count: number;
 }
 
-/** Recursively backtraces or forward-traces all active shipments (flow > 0) passing through a given node */
-export function traceNodeJourney(startNode: NodeDto, network: NetworkDto): TracedJourney {
-  const nodeMap = new Map(network.nodes.map((n) => [n.id, n]));
-  const nodeIds = new Set<number>([startNode.id]);
-  const edgeIds = new Set<number>();
-  const stages: { from: NodeDto; to: NodeDto; edge: EdgeDto }[] = [];
-  let totalTransitHours = 0;
-  let totalCostPerUnit = 0;
+/** Smooth HTML5 Canvas overlay animating directional cargo particles along route polylines */
+function CargoParticleLayer({ routes, enabled }: { routes: ParticleRoute[]; enabled: boolean }) {
+  const map = useMap();
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const routesRef = useRef(routes);
+  routesRef.current = routes;
 
-  // 1. Backward trace (incoming flow for customers and intermediaries)
-  const backQueue = [startNode.id];
-  const visitedBack = new Set<number>([startNode.id]);
+  useMapEvents({
+    move: () => {
+      // Canvas reads latLngToContainerPoint every frame, so pan/zoom stays synced automatically
+    },
+    zoom: () => {},
+  });
 
-  while (backQueue.length > 0) {
-    const currId = backQueue.shift()!;
-    const incomingEdges = network.edges.filter((e) => e.to === currId && (e.flow ?? 0) > 0);
-    for (const e of incomingEdges) {
-      if (!edgeIds.has(e.id)) {
-        edgeIds.add(e.id);
-        const fromNode = nodeMap.get(e.from);
-        const toNode = nodeMap.get(e.to);
-        if (fromNode && toNode) {
-          stages.unshift({ from: fromNode, to: toNode, edge: e });
-          totalTransitHours += e.transitTime;
-          totalCostPerUnit += e.costPerUnit;
+  useEffect(() => {
+    const container = map.getContainer();
+    const canvas = document.createElement('canvas');
+    canvas.style.position = 'absolute';
+    canvas.style.top = '0';
+    canvas.style.left = '0';
+    canvas.style.width = '100%';
+    canvas.style.height = '100%';
+    canvas.style.pointerEvents = 'none';
+    canvas.style.zIndex = '450';
+    container.appendChild(canvas);
+    canvasRef.current = canvas;
+
+    return () => {
+      if (canvas.parentNode) canvas.parentNode.removeChild(canvas);
+      canvasRef.current = null;
+    };
+  }, [map]);
+
+  useEffect(() => {
+    if (!enabled) {
+      const c = canvasRef.current;
+      if (c) {
+        const ctx = c.getContext('2d');
+        ctx?.clearRect(0, 0, c.width, c.height);
+      }
+      return;
+    }
+
+    let rafId = 0;
+    const start = performance.now();
+
+    const draw = (now: number) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const size = map.getSize();
+      const dpr = window.devicePixelRatio || 1;
+      if (canvas.width !== Math.round(size.x * dpr) || canvas.height !== Math.round(size.y * dpr)) {
+        canvas.width = Math.round(size.x * dpr);
+        canvas.height = Math.round(size.y * dpr);
+      }
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, size.x, size.y);
+
+      const elapsedSec = (now - start) / 1000;
+
+      for (const route of routesRef.current) {
+        if (route.points.length < 2 || route.count <= 0) continue;
+
+        const screenPts = route.points.map(([lat, lng]) => map.latLngToContainerPoint([lat, lng]));
+        const segLens: number[] = [];
+        let totalLen = 0;
+        for (let i = 0; i < screenPts.length - 1; i++) {
+          const len = Math.hypot(screenPts[i + 1].x - screenPts[i].x, screenPts[i + 1].y - screenPts[i].y);
+          segLens.push(len);
+          totalLen += len;
+        }
+        if (totalLen < 4) continue;
+
+        for (let p = 0; p < route.count; p++) {
+          const t = (elapsedSec * route.speed + p / route.count) % 1;
+          let targetDist = t * totalLen;
+          let idx = 0;
+          while (idx < segLens.length - 1 && targetDist > segLens[idx]) {
+            targetDist -= segLens[idx];
+            idx++;
+          }
+          const segLen = segLens[idx] || 1;
+          const frac = targetDist / segLen;
+          const x = screenPts[idx].x + (screenPts[idx + 1].x - screenPts[idx].x) * frac;
+          const y = screenPts[idx].y + (screenPts[idx + 1].y - screenPts[idx].y) * frac;
+
+          ctx.beginPath();
+          ctx.arc(x, y, 3.2, 0, Math.PI * 2);
+          ctx.fillStyle = route.color;
+          ctx.shadowColor = route.color;
+          ctx.shadowBlur = 6;
+          ctx.fill();
         }
       }
-      if (!visitedBack.has(e.from)) {
-        visitedBack.add(e.from);
-        nodeIds.add(e.from);
-        backQueue.push(e.from);
-      }
-    }
-  }
+      ctx.shadowBlur = 0;
+      rafId = requestAnimationFrame(draw);
+    };
 
-  // 2. Forward trace (outgoing flow if starting at a supplier / warehouse)
-  const forwardQueue = [startNode.id];
-  const visitedFwd = new Set<number>([startNode.id]);
+    rafId = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(rafId);
+  }, [map, enabled]);
 
-  while (forwardQueue.length > 0) {
-    const currId = forwardQueue.shift()!;
-    const outgoingEdges = network.edges.filter((e) => e.from === currId && (e.flow ?? 0) > 0);
-    for (const e of outgoingEdges) {
-      if (!edgeIds.has(e.id)) {
-        edgeIds.add(e.id);
-        const fromNode = nodeMap.get(e.from);
-        const toNode = nodeMap.get(e.to);
-        if (fromNode && toNode) {
-          stages.push({ from: fromNode, to: toNode, edge: e });
-          totalTransitHours += e.transitTime;
-          totalCostPerUnit += e.costPerUnit;
-        }
-      }
-      if (!visitedFwd.has(e.to)) {
-        visitedFwd.add(e.to);
-        nodeIds.add(e.to);
-        forwardQueue.push(e.to);
-      }
-    }
-  }
-
-  return {
-    targetNode: startNode,
-    nodeIds,
-    edgeIds,
-    stages,
-    totalTransitHours,
-    totalCostPerUnit,
-  };
+  return null;
 }
 
 export function GeographicMap({
@@ -255,24 +228,23 @@ export function GeographicMap({
   highlight,
   onApplyEvent,
   busy = false,
+  fitKey,
+  height = 620,
 }: {
   network: NetworkDto;
-  selected: Selection;
-  onSelect: (sel: Selection) => void;
-  highlight: Highlight;
+  selected?: Selection;
+  onSelect?: (sel: Selection) => void;
+  highlight?: Highlight;
   onApplyEvent?: (event: Record<string, unknown>) => void;
   busy?: boolean;
+  fitKey?: string;
+  height?: number | string;
 }) {
   const nodeMap = useMemo(() => new Map(network.nodes.map((n) => [n.id, n])), [network.nodes]);
-
-  // Traced Delivery Journey State (Option 2)
   const [tracedJourney, setTracedJourney] = useState<TracedJourney | null>(null);
-
-  // Multi-Day Playback Simulation State (Option 4)
-  const [playbackActive, setPlaybackActive] = useState(false);
-  const [simDay, setSimDay] = useState(0);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const playTimerRef = useRef<number | null>(null);
+  const [useRoadGeometry, setUseRoadGeometry] = useState(true);
+  const [showParticles, setShowParticles] = useState(true);
+  const [osrmVersion, setOsrmVersion] = useState(0);
 
   const geoCoordinates = useMemo(() => {
     const coords = new Map<number, GeoLocation>();
@@ -282,56 +254,128 @@ export function GeographicMap({
     return coords;
   }, [network.nodes]);
 
-  // Handle Play/Pause timer for multi-day playback
+  // Fetch cached OSRM road geometry for manageable networks (<= 60 edges)
   useEffect(() => {
-    if (isPlaying) {
-      playTimerRef.current = window.setInterval(() => {
-        setSimDay((d) => (d >= 20 ? 0 : d + 1));
-      }, 1200);
-    } else if (playTimerRef.current) {
-      clearInterval(playTimerRef.current);
+    if (!useRoadGeometry || network.edges.length > 60) return;
+    let cancelled = false;
+    const missing: { from: GeoLocation; to: GeoLocation }[] = [];
+
+    for (const edge of network.edges) {
+      const fromGeo = geoCoordinates.get(edge.from);
+      const toGeo = geoCoordinates.get(edge.to);
+      if (fromGeo && toGeo && !getCachedOsrmRoute(fromGeo, toGeo)) {
+        missing.push({ from: fromGeo, to: toGeo });
+      }
     }
+    if (missing.length === 0) return;
+
+    // Batch fetch with small concurrency
+    (async () => {
+      const batchSize = 6;
+      for (let i = 0; i < missing.length; i += batchSize) {
+        if (cancelled) return;
+        await Promise.all(missing.slice(i, i + batchSize).map((m) => fetchOsrmRoute(m.from, m.to)));
+        if (!cancelled) setOsrmVersion((v) => v + 1);
+      }
+    })();
+
     return () => {
-      if (playTimerRef.current) clearInterval(playTimerRef.current);
+      cancelled = true;
     };
-  }, [isPlaying]);
+  }, [useRoadGeometry, network.edges, geoCoordinates]);
+
+  const edgeGeometries = useMemo(() => {
+    const map = new Map<number, [number, number][]>();
+    network.edges.forEach((edge, idx) => {
+      const fromGeo = geoCoordinates.get(edge.from);
+      const toGeo = geoCoordinates.get(edge.to);
+      if (!fromGeo || !toGeo) return;
+
+      const cached = useRoadGeometry ? getCachedOsrmRoute(fromGeo, toGeo) : undefined;
+      if (cached) {
+        map.set(edge.id, cached);
+      } else {
+        map.set(edge.id, curvedArcPoints(fromGeo, toGeo, 14, idx % 2 === 0 ? 1 : -1));
+      }
+    });
+    // osrmVersion triggers recompute as road geometries arrive
+    void osrmVersion;
+    return map;
+  }, [network.edges, geoCoordinates, useRoadGeometry, osrmVersion]);
+
+  const maxFlow = useMemo(
+    () => Math.max(1, ...network.edges.map((e) => e.flow ?? 0)),
+    [network.edges],
+  );
+
+  const particleRoutes = useMemo<ParticleRoute[]>(() => {
+    const routes: ParticleRoute[] = [];
+    for (const edge of network.edges) {
+      const flow = edge.flow ?? 0;
+      if (!edge.usable || flow <= 0) continue;
+      const points = edgeGeometries.get(edge.id);
+      if (!points) continue;
+
+      const util = edge.utilisation ?? 0;
+      const isTraced = tracedJourney?.edgeIds.has(edge.id) ?? false;
+      const isBottleneck = util >= BOTTLENECK_UTILISATION;
+      const color = isTraced ? '#fbbf24' : isBottleneck ? '#f97316' : '#38bdf8';
+
+      // Speed inversely proportional to transitTime; density proportional to flow
+      const speed = Math.min(0.65, Math.max(0.14, 1.2 / Math.max(1, edge.transitTime)));
+      const count = isTraced
+        ? Math.max(3, Math.min(6, Math.ceil((flow / maxFlow) * 5)))
+        : Math.max(1, Math.min(4, Math.ceil((flow / maxFlow) * 4)));
+
+      routes.push({ edge, points, color, speed, count });
+    }
+    return routes;
+  }, [network.edges, edgeGeometries, tracedJourney, maxFlow]);
 
   const handleTraceNode = (node: NodeDto) => {
     const journey = traceNodeJourney(node, network);
     setTracedJourney(journey);
-    onSelect({ kind: 'node', id: node.id });
+    onSelect?.({ kind: 'node', id: node.id });
   };
 
   const handleClearJourney = () => {
     setTracedJourney(null);
   };
 
+  const hlEdges = highlight?.edgeIds ?? [];
+  const hlNodes = highlight?.nodeIds ?? [];
+  const dimOthers = highlight?.dimOthers ?? false;
+
   return (
-    <div className="card" style={{ padding: 0, overflow: 'hidden', height: 620, position: 'relative' }}>
+    <div className="card" style={{ padding: 0, overflow: 'hidden', height, minHeight: 420, position: 'relative' }}>
       {/* Map Control Overlay Header */}
-      <div style={{
-        position: 'absolute',
-        top: 12,
-        left: 12,
-        right: 12,
-        zIndex: 1000,
-        display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        background: 'rgba(15, 23, 42, 0.90)',
-        backdropFilter: 'blur(10px)',
-        padding: '8px 14px',
-        borderRadius: 8,
-        border: '1px solid rgba(255,255,255,0.18)',
-        color: 'white',
-        fontSize: 12,
-        boxShadow: '0 4px 14px rgba(0,0,0,0.35)',
-        flexWrap: 'wrap',
-        gap: 8,
-      }}>
+      <div
+        style={{
+          position: 'absolute',
+          top: 12,
+          left: 12,
+          right: 12,
+          zIndex: 1000,
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          background: 'rgba(15, 23, 42, 0.90)',
+          backdropFilter: 'blur(10px)',
+          padding: '8px 14px',
+          borderRadius: 8,
+          border: '1px solid rgba(255,255,255,0.18)',
+          color: 'white',
+          fontSize: 12,
+          boxShadow: '0 4px 14px rgba(0,0,0,0.35)',
+          flexWrap: 'wrap',
+          gap: 8,
+        }}
+      >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <span style={{ fontWeight: 700, color: '#38bdf8' }}>🗺️ Geographic Freight Corridor Map</span>
-          <span className="pill" style={{ background: '#1e293b', color: '#94a3b8', fontSize: 11 }}>OpenStreetMap Corridors</span>
+          <span className="pill" style={{ background: '#1e293b', color: '#94a3b8', fontSize: 11 }}>
+            {useRoadGeometry && network.edges.length <= 60 ? 'OSRM Road Corridors' : 'OpenStreetMap Corridors'}
+          </span>
           {tracedJourney && (
             <span className="pill warn" style={{ fontSize: 11 }}>
               Tracing: {tracedJourney.targetNode.name}
@@ -346,14 +390,21 @@ export function GeographicMap({
             </button>
           )}
           <button
-            className={`btn small ${playbackActive ? 'primary' : ''}`}
-            onClick={() => {
-              setPlaybackActive(!playbackActive);
-              if (playbackActive) setIsPlaying(false);
-            }}
+            className={`btn small ${showParticles ? 'primary' : ''}`}
+            onClick={() => setShowParticles((v) => !v)}
+            title="Toggle animated directional cargo particles"
           >
-            {playbackActive ? 'Close Playback' : '▶ Multi-Day Playback'}
+            {showParticles ? '✨ Particles On' : '✨ Particles Off'}
           </button>
+          {network.edges.length <= 60 && (
+            <button
+              className={`btn small ${useRoadGeometry ? 'primary' : ''}`}
+              onClick={() => setUseRoadGeometry((v) => !v)}
+              title="Switch between real OSRM highway polylines and curved geodesic arcs"
+            >
+              {useRoadGeometry ? '🛣️ Highway Paths' : '⌒ Geodesic Arcs'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -368,7 +419,8 @@ export function GeographicMap({
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
           maxZoom={19}
         />
-        <MapAutoBounds nodes={network.nodes} />
+        <MapAutoBounds nodes={network.nodes} fitKey={fitKey} />
+        <CargoParticleLayer routes={particleRoutes} enabled={showParticles} />
 
         {/* Draw Routes (Edges) */}
         {network.edges.map((edge) => {
@@ -380,38 +432,45 @@ export function GeographicMap({
           const toGeo = geoCoordinates.get(toNode.id);
           if (!fromGeo || !toGeo) return null;
 
+          const positions = edgeGeometries.get(edge.id) ?? [
+            [fromGeo.lat, fromGeo.lng],
+            [toGeo.lat, toGeo.lng],
+          ];
+          const km = haversineKm(fromGeo, toGeo);
+
           const isSelected = selected?.kind === 'edge' && selected.id === edge.id;
-          const isHl = highlight.edgeIds.includes(edge.id);
+          const isHl = hlEdges.includes(edge.id);
           const isTraced = tracedJourney?.edgeIds.has(edge.id);
-          const isDim = (tracedJourney && !isTraced) || (highlight.edgeIds.length > 0 && !isHl && highlight.dimOthers);
+          const isDim = (tracedJourney && !isTraced) || (hlEdges.length > 0 && !isHl && dimOthers);
           const util = edge.utilisation ?? 0;
           const flow = edge.flow ?? 0;
           const isBottleneck = edge.usable && flow > 0 && util >= BOTTLENECK_UTILISATION;
 
           let color = '#64748b';
-          let dashArray: string | undefined;
-          let weight = 2.5 + Math.min(util, 1) * 4;
+          let weight = Math.max(2, Math.min(7, 2 + util * 5));
+          let dashArray: string | undefined = undefined;
           let className = '';
 
-          if (!edge.active) {
+          if (!edge.usable) {
             color = '#ef4444';
-            dashArray = '6, 6';
-          } else if (!edge.usable) {
+            dashArray = '6, 8';
+            weight = 2.5;
+          } else if (flow === 0) {
             color = '#94a3b8';
             dashArray = '3, 6';
           } else if (isTraced) {
-            color = '#fbbf24'; // Radiant Gold for traced delivery journey
+            color = '#fbbf24';
             weight = Math.max(weight + 3, 6.5);
             className = 'cargo-flow-traced';
           } else if (isHl) {
-            color = '#38bdf8'; // Cyan
+            color = '#38bdf8';
             weight = Math.max(weight, 6);
             className = 'cargo-flow-active';
           } else if (isBottleneck) {
-            color = '#f97316'; // Warning orange
+            color = '#f97316';
             className = 'cargo-flow-bottleneck';
           } else if (flow > 0) {
-            color = '#3b82f6'; // Flow blue with animated cargo pulses
+            color = '#3b82f6';
             className = 'cargo-flow-active';
           }
 
@@ -422,11 +481,8 @@ export function GeographicMap({
 
           return (
             <Polyline
-              key={edge.id}
-              positions={[
-                [fromGeo.lat, fromGeo.lng],
-                [toGeo.lat, toGeo.lng],
-              ]}
+              key={`${edge.id}-${routeCacheKey(fromGeo, toGeo)}`}
+              positions={positions}
               pathOptions={{
                 color,
                 weight,
@@ -435,13 +491,14 @@ export function GeographicMap({
                 className,
               }}
               eventHandlers={{
-                click: () => onSelect({ kind: 'edge', id: edge.id }),
+                click: () => onSelect?.({ kind: 'edge', id: edge.id }),
               }}
             >
               <Tooltip sticky>
                 <div>
-                  <strong>{fromGeo.city} → {toGeo.city}</strong> (Route #{edge.id})<br />
+                  <strong>{fromGeo.city} → {toGeo.city}</strong> (Route #{edge.id} · ~{km} km)<br />
                   Flow: <b>{flow} / {edge.capacity}</b> units ({percent(util)} utilised)<br />
+                  {edge.inTransit !== undefined && <>In transit: <b>{edge.inTransit}</b> units<br /></>}
                   Transit: {edge.transitTime} hours · Cost: ${edge.costPerUnit}/unit<br />
                   Status: {edge.active ? (edge.usable ? 'Operating' : 'Blocked') : 'FAILED'}
                   {isBottleneck && <span style={{ color: '#f97316', fontWeight: 600 }}> ▲ Bottleneck</span>}
@@ -449,21 +506,23 @@ export function GeographicMap({
               </Tooltip>
 
               <Popup>
-                <div style={{ minWidth: 200 }}>
-                  <h4 style={{ margin: '0 0 6px', fontSize: 13 }}>
-                    Route #{edge.id}: {fromGeo.city} → {toGeo.city}
-                  </h4>
-                  <div style={{ fontSize: 12, marginBottom: 8 }}>
-                    Flow: <b>{flow} / {edge.capacity} units</b><br />
-                    Transit Time: <b>{edge.transitTime} h</b> · Cost: <b>${edge.costPerUnit}/u</b><br />
-                    Status: <b style={{ color: edge.active ? '#10b981' : '#ef4444' }}>
-                      {edge.active ? (edge.usable ? 'Operating' : 'Endpoint Blocked') : 'SEVERED / FAILED'}
-                    </b>
+                <div style={{ minWidth: 220, fontSize: 12 }}>
+                  <div style={{ fontWeight: 700, marginBottom: 4 }}>
+                    Route #{edge.id}: {fromNode.name} → {toNode.name}
                   </div>
+                  <div style={{ color: '#475569', marginBottom: 6 }}>
+                    {fromGeo.city} to {toGeo.city} (~{km} km)
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px 8px', marginBottom: 10 }}>
+                    <span>Flow:</span> <strong>{flow} / {edge.capacity}</strong>
+                    <span>Transit:</span> <strong>{edge.transitTime} hrs</strong>
+                    <span>Cost:</span> <strong>${edge.costPerUnit}/unit</strong>
+                    <span>Status:</span> <strong>{edge.usable ? 'Active' : 'Severed'}</strong>
+                  </div>
+
                   {onApplyEvent && (
-                    <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 4 }}>
-                      <div style={{ fontSize: 11, fontWeight: 600, color: '#64748b' }}>Direct In-Map Disruption:</div>
-                      {edge.active ? (
+                    <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 5 }}>
+                      {edge.usable ? (
                         <>
                           <button
                             className="btn danger small"
@@ -503,7 +562,7 @@ export function GeographicMap({
           if (!geo) return null;
 
           const isSelected = selected?.kind === 'node' && selected.id === node.id;
-          const isHl = highlight.nodeIds.includes(node.id);
+          const isHl = hlNodes.includes(node.id);
           const isTraced = tracedJourney?.nodeIds.has(node.id) ?? false;
           const isDim = tracedJourney && !isTraced;
 
@@ -514,38 +573,31 @@ export function GeographicMap({
               opacity={isDim ? 0.2 : 1}
               icon={createCustomIcon(node, isSelected, isHl, isTraced)}
               eventHandlers={{
-                click: () => onSelect({ kind: 'node', id: node.id }),
+                click: () => onSelect?.({ kind: 'node', id: node.id }),
               }}
             >
               <Popup>
-                <div style={{ minWidth: 200 }}>
-                  <h3 style={{ margin: '0 0 4px', fontSize: 14 }}>{node.name} — {geo.city}</h3>
-                  <p style={{ margin: '0 0 6px', fontSize: 12, color: '#64748b' }}>
-                    Type: <strong>{titleCase(node.type)}</strong><br />
-                    Status: <strong style={{ color: node.active ? '#10b981' : '#ef4444' }}>
-                      {node.active ? 'Operating' : node.isBackup ? 'Offline Backup' : 'FAILED'}
-                    </strong>
-                  </p>
-
-                  {node.supply > 0 && (
-                    <div style={{ fontSize: 12, borderTop: '1px solid #e2e8f0', padding: '4px 0' }}>
-                      Supply: <b>{node.supplyDraw ?? 0} of {node.supply} units</b><br />
-                      Purchase Cost: <b>${node.unitPurchaseCost}/unit</b>
-                    </div>
-                  )}
-
-                  {node.inventory > 0 && (
-                    <div style={{ fontSize: 12, borderTop: '1px solid #e2e8f0', padding: '4px 0' }}>
-                      Stock: <b>{node.inventory}</b> (drawn {node.inventoryDraw ?? 0})
-                    </div>
-                  )}
-
-                  {node.type === 'customer' && (
-                    <div style={{ fontSize: 12, borderTop: '1px solid #e2e8f0', padding: '4px 0' }}>
-                      Demand: <b>{node.demand}</b> · Served: <b>{node.demand - (node.unmetDemand ?? 0)}</b><br />
-                      Unmet Shortage: <b style={{ color: (node.unmetDemand ?? 0) > 0 ? '#ef4444' : '#10b981' }}>{node.unmetDemand ?? 0} units</b>
-                    </div>
-                  )}
+                <div style={{ minWidth: 215, fontSize: 12 }}>
+                  <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 2 }}>
+                    {node.name} · {geo.city}
+                  </div>
+                  <div style={{ color: '#64748b', marginBottom: 8 }}>
+                    {titleCase(node.type)} {node.isBackup ? '(Backup Reserve)' : ''}
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px 8px', marginBottom: 10 }}>
+                    <span>Status:</span> <strong>{node.active ? 'Active' : 'FAILED / IDLE'}</strong>
+                    {node.type === 'customer' ? (
+                      <>
+                        <span>Demand:</span> <strong>{node.demand}</strong>
+                        <span>Unmet:</span> <strong style={{ color: (node.unmetDemand ?? 0) > 0 ? '#dc2626' : 'inherit' }}>{node.unmetDemand ?? 0}</strong>
+                      </>
+                    ) : (
+                      <>
+                        <span>Supply Cap:</span> <strong>{node.supply}</strong>
+                        <span>Stock:</span> <strong>{node.inventory}</strong>
+                      </>
+                    )}
+                  </div>
 
                   <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 5 }}>
                     <button
@@ -604,7 +656,7 @@ export function GeographicMap({
         })}
       </MapContainer>
 
-      {/* Option 2: End-to-End Traced Journey HUD */}
+      {/* End-to-End Traced Journey HUD */}
       {tracedJourney && (
         <div className="journey-hud">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -645,50 +697,6 @@ export function GeographicMap({
               ))
             )}
           </div>
-        </div>
-      )}
-
-      {/* Option 4: Multi-Day Timeline Playback Scrubber */}
-      {playbackActive && (
-        <div style={{
-          position: 'absolute',
-          bottom: tracedJourney ? 84 : 14,
-          left: 14,
-          right: 14,
-          zIndex: 999,
-          background: 'rgba(15, 23, 42, 0.94)',
-          backdropFilter: 'blur(10px)',
-          border: '1px solid rgba(56, 189, 248, 0.4)',
-          borderRadius: 10,
-          padding: '8px 16px',
-          color: 'white',
-          boxShadow: '0 8px 24px rgba(0, 0, 0, 0.4)',
-          display: 'flex',
-          alignItems: 'center',
-          gap: 12,
-        }}>
-          <button
-            className={`btn small ${isPlaying ? 'danger' : 'primary'}`}
-            onClick={() => setIsPlaying(!isPlaying)}
-          >
-            {isPlaying ? '⏸ Pause' : '▶ Play'}
-          </button>
-          <span style={{ fontWeight: 600, fontSize: 12, minWidth: 60 }}>
-            Day {simDay} of 20
-          </span>
-          <input
-            type="range"
-            min={0}
-            max={20}
-            value={simDay}
-            onChange={(e) => setSimDay(Number(e.target.value))}
-            style={{ flex: 1, accentColor: '#38bdf8' }}
-          />
-          <button className="btn small" onClick={() => setSimDay((d) => Math.max(0, d - 1))}>◀</button>
-          <button className="btn small" onClick={() => setSimDay((d) => Math.min(20, d + 1))}>▶</button>
-          <span className="pill info" style={{ fontSize: 11 }}>
-            Simulation Horizon: 20 Days
-          </span>
         </div>
       )}
     </div>

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { HistoryLines, StrategyBars } from '../components/Charts';
 import { EmptyState, Field, PageHead } from '../components/Common';
 import { NetworkGraph } from '../components/NetworkGraph';
+import { GeographicMap } from '../components/GeographicMap';
 import { useApp } from '../hooks/useApp';
 import type { ResultRow } from '../types/api';
 import { strategyColor } from '../utils/colors';
@@ -14,6 +15,7 @@ export function ComparePage() {
   const lambda = config.lambda;
   const setLambda = (val: number) => updateConfig({ lambda: val });
   const [afterId, setAfterId] = useState('');
+  const [viewMode, setViewMode] = useState<'map' | 'topology'>('map');
   const [history, setHistory] = useState<ResultRow[]>([]);
 
   const selected = chosen ?? strategies;
@@ -131,17 +133,37 @@ export function ComparePage() {
               <div className="card">
                 <div className="card-head">
                   <h2>Before / after</h2>
-                  <Field label="After applying" htmlFor="after">
-                    <select id="after" value={afterRow.strategy} onChange={(e) => setAfterId(e.target.value)}>
-                      {measured.map((r) => <option key={r.strategy} value={r.strategy}>{titleCase(r.strategy)}</option>)}
-                    </select>
-                  </Field>
+                  <div className="row" style={{ gap: 10 }}>
+                    <div className="seg" role="group" aria-label="Comparison visualization mode">
+                      <button className={viewMode === 'map' ? 'on' : ''} onClick={() => setViewMode('map')}>
+                        🗺️ Geographic Map
+                      </button>
+                      <button className={viewMode === 'topology' ? 'on' : ''} onClick={() => setViewMode('topology')}>
+                        ◎ Topology Flowchart
+                      </button>
+                    </div>
+                    <Field label="After applying" htmlFor="after">
+                      <select id="after" value={afterRow.strategy} onChange={(e) => setAfterId(e.target.value)}>
+                        {measured.map((r) => <option key={r.strategy} value={r.strategy}>{titleCase(r.strategy)}</option>)}
+                      </select>
+                    </Field>
+                  </div>
                 </div>
                 <div className="grid cols-2">
                   <div><div className="chart-title">Before (disrupted, flows not shown)</div>
-                    <NetworkGraph network={response.before} height="auto" legend={false} fitKey={`b${stateKey}`} /></div>
+                    {viewMode === 'map' ? (
+                      <GeographicMap network={response.before} height={440} fitKey={`b${stateKey}`} />
+                    ) : (
+                      <NetworkGraph network={response.before} height="auto" legend={false} fitKey={`b${stateKey}`} />
+                    )}
+                  </div>
                   <div><div className="chart-title">After {titleCase(afterRow.strategy)}</div>
-                    <NetworkGraph network={afterRow.plan.network} height="auto" legend={false} fitKey={`a${stateKey}${afterRow.strategy}`} /></div>
+                    {viewMode === 'map' ? (
+                      <GeographicMap network={afterRow.plan.network} height={440} fitKey={`a${stateKey}${afterRow.strategy}`} />
+                    ) : (
+                      <NetworkGraph network={afterRow.plan.network} height="auto" legend={false} fitKey={`a${stateKey}${afterRow.strategy}`} />
+                    )}
+                  </div>
                 </div>
               </div>
             </>
