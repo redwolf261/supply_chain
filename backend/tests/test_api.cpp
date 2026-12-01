@@ -161,7 +161,7 @@ void testLoadingAndRejectingBadScenarios() {
     ApiService s(SCX_DATA_DIR);
     Reply loaded = post(s, "/api/scenario/load", {{"standard", "supplier_failure"}, {"seed", 3}});
     SCX_CHECK_EQ(loaded.status, 200);
-    SCX_CHECK_EQ(loaded.body["network"]["nodes"].size(), size_t{18});
+    SCX_CHECK_EQ(loaded.body["network"]["nodes"].size(), size_t{28});
     SCX_CHECK_EQ(loaded.body["pendingEvents"].size(), size_t{1});
     SCX_CHECK_EQ(loaded.body["appliedEvents"].size(), size_t{0});
     SCX_CHECK_EQ(loaded.body["metrics"]["unmetDemand"].get<int>(), 0);                // healthy network serves everything

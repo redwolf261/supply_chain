@@ -19,7 +19,7 @@ const KINDS: Record<Kind, { label: string; xLabel: string; fallback: number; min
   network_size: { label: 'Network size', xLabel: 'Size multiplier (applies to every layer)', fallback: 2, min: 0.5, max: 20, step: 0.5 },
 };
 
-const NETWORK_DEFAULTS = { suppliers: 6, backupSuppliers: 3, warehouses: 4, distributionCenters: 4, customers: 10, edges: 0, capacityFactor: 1.2, demandMin: 20, demandMax: 60 };
+const NETWORK_DEFAULTS = { suppliers: 6, backupSuppliers: 4, warehouses: 5, distributionCenters: 5, customers: 10, edges: 0, capacityFactor: 1.15, demandMin: 20, demandMax: 60 };
 
 function download(name: string, text: string, type: string) {
   const url = URL.createObjectURL(new Blob([text], { type }));

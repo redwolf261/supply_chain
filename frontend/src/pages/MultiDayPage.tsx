@@ -13,9 +13,9 @@ const ALL_POLICIES: MultiDayPolicyName[] = ['none', 'greedy', 'bottleneck_aware'
 
 const DEFAULTS = {
   horizon: 20, seed: 1,
-  suppliers: 4, backupSuppliers: 3, warehouses: 3, distributionCenters: 3, customers: 6, capacityFactor: 1.2,
+  suppliers: 6, backupSuppliers: 4, warehouses: 5, distributionCenters: 5, customers: 10, capacityFactor: 1.15,
   transitMin: 1, transitMax: 2, demandAmplitude: 0.1, initialStockDays: 1,
-  supplierCount: 2, supplierDay: 2, supplierDuration: 6,
+  supplierCount: 3, supplierDay: 2, supplierDuration: 6,
   routeCount: 0, routeDay: 3, routeDuration: 5, routeLoss: 100,
   spikePercent: 0, spikeStart: 4, spikeDuration: 3,
   lookaheadDays: 5, lambda: 1,

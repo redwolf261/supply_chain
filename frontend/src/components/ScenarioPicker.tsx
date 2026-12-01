@@ -6,8 +6,8 @@ import { Field } from './Common';
 type Mode = 'standard' | 'file' | 'generate';
 
 export const SCALE_PRESETS = [
-  { label: 'Small (15 nodes)', values: { suppliers: 4, backupSuppliers: 2, warehouses: 3, distributionCenters: 3, customers: 6, edges: 0, capacityFactor: 1.2, demandMin: 20, demandMax: 60 } },
-  { label: 'Medium (50 nodes)', values: { suppliers: 10, backupSuppliers: 4, warehouses: 8, distributionCenters: 8, customers: 20, edges: 0, capacityFactor: 1.3, demandMin: 50, demandMax: 200 } },
+  { label: 'Demo Showcase (30 nodes)', values: { suppliers: 6, backupSuppliers: 4, warehouses: 5, distributionCenters: 5, customers: 10, edges: 0, capacityFactor: 1.15, demandMin: 20, demandMax: 60 } },
+  { label: 'Medium (60 nodes)', values: { suppliers: 12, backupSuppliers: 6, warehouses: 10, distributionCenters: 10, customers: 22, edges: 0, capacityFactor: 1.25, demandMin: 50, demandMax: 200 } },
   { label: 'Large (150 nodes)', values: { suppliers: 25, backupSuppliers: 10, warehouses: 20, distributionCenters: 25, customers: 70, edges: 0, capacityFactor: 1.3, demandMin: 100, demandMax: 500 } },
   { label: 'Massive (300 nodes)', values: { suppliers: 50, backupSuppliers: 15, warehouses: 40, distributionCenters: 45, customers: 150, edges: 0, capacityFactor: 1.4, demandMin: 200, demandMax: 1000 } },
   { label: 'Stress Test (500 nodes)', values: { suppliers: 80, backupSuppliers: 20, warehouses: 60, distributionCenters: 80, customers: 260, edges: 0, capacityFactor: 1.5, demandMin: 500, demandMax: 5000 } },

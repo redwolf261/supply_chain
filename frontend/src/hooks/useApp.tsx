@@ -32,17 +32,17 @@ export interface SharedConfig {
 }
 
 export const DEFAULT_SHARED_CONFIG: SharedConfig = {
-  suppliers: 4,
-  backupSuppliers: 2,
-  warehouses: 3,
-  distributionCenters: 3,
-  customers: 6,
+  suppliers: 6,
+  backupSuppliers: 4,
+  warehouses: 5,
+  distributionCenters: 5,
+  customers: 10,
   edges: 0,
-  capacityFactor: 1.2,
+  capacityFactor: 1.15,
   demandMin: 20,
   demandMax: 60,
   seed: 1,
-  severity: 0.3,
+  severity: 0.35,
   lambda: 1,
   spikePercent: 50,
 };
@@ -143,10 +143,28 @@ export function AppProvider({ children, api: injected }: { children: ReactNode; 
       const [algorithms, list] = await Promise.all([guard(() => api.algorithms()), guard(() => api.scenarios())]);
       if (algorithms) setCatalog(algorithms);
       if (list) setScenarios(list);
-      // The server keeps its scenario across browser reloads, so pick it up if one is loaded.
+      // The server keeps its scenario across browser reloads, so pick it up if one is loaded;
+      // otherwise generate a rich 30-node disrupted showcase network automatically.
       if (health.scenarioLoaded) {
         const current = await guard(() => api.network());
         if (current) applySnapshot(current);
+      } else {
+        const generated = await guard(() => api.loadScenario({
+          generate: {
+            suppliers: DEFAULT_SHARED_CONFIG.suppliers,
+            backupSuppliers: DEFAULT_SHARED_CONFIG.backupSuppliers,
+            warehouses: DEFAULT_SHARED_CONFIG.warehouses,
+            distributionCenters: DEFAULT_SHARED_CONFIG.distributionCenters,
+            customers: DEFAULT_SHARED_CONFIG.customers,
+            edges: DEFAULT_SHARED_CONFIG.edges,
+            capacityFactor: DEFAULT_SHARED_CONFIG.capacityFactor,
+            demandMin: DEFAULT_SHARED_CONFIG.demandMin,
+            demandMax: DEFAULT_SHARED_CONFIG.demandMax,
+            seed: DEFAULT_SHARED_CONFIG.seed,
+          },
+          disruptionSeverity: DEFAULT_SHARED_CONFIG.severity,
+        }));
+        if (generated) applySnapshot(generated);
       }
     })();
     return () => { mounted.current = false; };

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { HistoryLines, StrategyBars } from '../components/Charts';
-import { EmptyState, Field, PageHead } from '../components/Common';
+import { EmptyState, Field, PageHead, Tile } from '../components/Common';
 import { NetworkGraph } from '../components/NetworkGraph';
 import { GeographicMap } from '../components/GeographicMap';
 import { useApp } from '../hooks/useApp';
@@ -9,7 +9,7 @@ import { strategyColor } from '../utils/colors';
 import { memory, milliseconds, money, percent, titleCase } from '../utils/format';
 
 export function ComparePage() {
-  const { snapshot, scenarios, compare, api, busy, comparison, setComparison, config, updateConfig } = useApp();
+  const { snapshot, scenarios, compare, run: runAlgorithm, api, busy, comparison, setComparison, config, updateConfig } = useApp();
   const strategies = scenarios?.strategies ?? [];
   const [chosen, setChosen] = useState<string[] | null>(null);
   const lambda = config.lambda;
@@ -59,10 +59,23 @@ export function ComparePage() {
     URL.revokeObjectURL(url);
   };
 
+  const applyStrategyToLiveNetwork = async (strategy: string) => {
+    await runAlgorithm({ algorithm: strategy, execute: true, lambda });
+  };
+
+  const m = snapshot.metrics;
+
   return (
     <>
       <PageHead title="Algorithm Comparison"
-        subtitle="Every strategy solves the same problem on the same disrupted network and is scored by the same objective, so their total costs are directly comparable. BFS, DFS, Dijkstra and max flow answer different questions and are not listed." />
+        subtitle="Every strategy solves the same problem on the same disrupted network and is scored by the same objective, so their total costs are directly comparable. Apply any strategy below to sync it with Network Operations." />
+
+      <div className="tiles" style={{ marginBottom: 16 }}>
+        <Tile label="Live network cost" value={money(m.totalCost)} sub={snapshot.recoveryExecuted ? 'recovery applied' : 'current baseline'} />
+        <Tile label="Unmet demand" value={money(m.unmetDemand)} tone={m.unmetDemand > 0 ? 'bad' : 'good'} sub={`${percent(m.fulfilmentRatio)} fulfilled`} />
+        <Tile label="Delivered" value={money(m.deliveredDemand)} sub={`of ${money(m.totalDemand)} demanded`} />
+        <Tile label="Active disruptions" value={m.activeDisruptions} tone={m.activeDisruptions > 0 ? 'bad' : undefined} sub={`${m.activeSuppliers}/${m.totalSuppliers} suppliers active`} />
+      </div>
 
       <div className="card">
         <h2>Strategies</h2>
@@ -95,7 +108,7 @@ export function ComparePage() {
             <div className="table-wrap">
               <table className="data">
                 <thead><tr><th>Strategy</th><th className="num">Total cost</th><th className="num">Delivered</th><th className="num">Unmet</th><th className="num">Fulfilment</th>
-                  <th className="num">Utilisation</th><th className="num">Actions</th><th className="num">Runtime</th><th className="num">Peak memory</th><th>Feasible</th></tr></thead>
+                  <th className="num">Utilisation</th><th className="num">Actions</th><th className="num">Runtime</th><th className="num">Peak memory</th><th>Feasible</th><th>Sync</th></tr></thead>
                 <tbody>
                   {rows.map((r) => r.metrics ? (
                     <tr key={r.strategy} className={r.strategy === best ? 'best' : ''}>
@@ -109,9 +122,19 @@ export function ComparePage() {
                       <td className="num">{milliseconds(r.runtimeMs ?? 0)}</td>
                       <td className="num">{memory(r.peakMemoryBytes)}</td>
                       <td>{r.feasible ? <span className="pill good">✓ valid</span> : <span className="pill bad">✕ invalid</span>}</td>
+                      <td>
+                        <button
+                          className="btn small"
+                          disabled={busy}
+                          onClick={() => void applyStrategyToLiveNetwork(r.strategy)}
+                          title={`Apply ${titleCase(r.strategy)} to the live Network Operations state`}
+                        >
+                          Apply
+                        </button>
+                      </td>
                     </tr>
                   ) : (
-                    <tr key={r.strategy} className="skipped"><td>{titleCase(r.strategy)}</td><td colSpan={9}>skipped: {r.skipped}</td></tr>
+                    <tr key={r.strategy} className="skipped"><td>{titleCase(r.strategy)}</td><td colSpan={10}>skipped: {r.skipped}</td></tr>
                   ))}
                 </tbody>
               </table>
@@ -147,17 +170,25 @@ export function ComparePage() {
                         {measured.map((r) => <option key={r.strategy} value={r.strategy}>{titleCase(r.strategy)}</option>)}
                       </select>
                     </Field>
+                    <button
+                      className="btn primary small"
+                      disabled={busy}
+                      onClick={() => void applyStrategyToLiveNetwork(afterRow.strategy)}
+                      title="Execute this strategy on the live scenario so Network Operations shows the exact same flows and stats"
+                    >
+                      ✓ Sync {titleCase(afterRow.strategy)} to Network Operations
+                    </button>
                   </div>
                 </div>
                 <div className="grid cols-2">
-                  <div><div className="chart-title">Before (disrupted, flows not shown)</div>
+                  <div><div className="chart-title">Before (disrupted · Cost {money(m.totalCost)} · Unmet {money(m.unmetDemand)})</div>
                     {viewMode === 'map' ? (
                       <GeographicMap network={response.before} height={440} fitKey={`b${stateKey}`} />
                     ) : (
                       <NetworkGraph network={response.before} height="auto" legend={false} fitKey={`b${stateKey}`} />
                     )}
                   </div>
-                  <div><div className="chart-title">After {titleCase(afterRow.strategy)}</div>
+                  <div><div className="chart-title">After {titleCase(afterRow.strategy)} (Cost {money(afterRow.metrics!.totalCost)} · Unmet {money(afterRow.metrics!.unmetDemand)} · {percent(afterRow.metrics!.fulfilmentRatio)} fulfilled)</div>
                     {viewMode === 'map' ? (
                       <GeographicMap network={afterRow.plan.network} height={440} fitKey={`a${stateKey}${afterRow.strategy}`} />
                     ) : (

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { EmptyState, Field, PageHead, Tile } from '../components/Common';
 import { NetworkGraph } from '../components/NetworkGraph';
 import { GeographicMap } from '../components/GeographicMap';
@@ -100,6 +100,12 @@ export function LabPage() {
   const [threshold, setThreshold] = useState(0.9);
   const [viewMode, setViewMode] = useState<'map' | 'topology'>('map');
   const [last, setLast] = useState<RunResponse | null>(null);
+  const stateSig = [snapshot?.scenario.name, snapshot?.appliedEvents.length, snapshot?.recoveryExecuted].join('|');
+
+  // Keep LabPage synced with Network Operations: clear stale preview results when the live scenario/disruptions change
+  useEffect(() => {
+    setLast((prev) => (prev?.executed ? prev : null));
+  }, [stateSig]);
 
   const info = catalog.find((a) => a.id === algorithm);
   const nodes = snapshot?.network.nodes ?? [];
@@ -126,16 +132,25 @@ export function LabPage() {
     const response = await run(body);
     if (response) {
       setLast(response);
-      if (snapshot) setHighlight(labView(response, snapshot.network).highlight);
+      const activeNet = response.snapshot?.network ?? response.plan?.network ?? snapshot.network;
+      setHighlight(labView(response, activeNet).highlight);
     }
   };
 
   const groups = [['analysis', 'Analysis (answers a question about the network)'], ['recovery', 'Recovery strategies (produce a plan with a cost)']] as const;
 
+  const m = snapshot.metrics;
+
   return (
     <>
       <PageHead title="Algorithm Laboratory"
-        subtitle="Run any algorithm on the live scenario. Everything shown is computed by the C++ engine, including runtime and peak heap memory." />
+        subtitle="Run any algorithm on the live scenario. Use 'Run and apply to scenario' to sync its flows and stats directly with Network Operations." />
+      <div className="tiles" style={{ marginBottom: 16 }}>
+        <Tile label="Live network cost" value={money(m.totalCost)} sub={snapshot.recoveryExecuted ? 'recovery applied' : 'current baseline'} />
+        <Tile label="Unmet demand" value={money(m.unmetDemand)} tone={m.unmetDemand > 0 ? 'bad' : 'good'} sub={`${percent(m.fulfilmentRatio)} fulfilled`} />
+        <Tile label="Delivered" value={money(m.deliveredDemand)} sub={`of ${money(m.totalDemand)} demanded`} />
+        <Tile label="Active disruptions" value={m.activeDisruptions} tone={m.activeDisruptions > 0 ? 'bad' : undefined} sub={`${m.activeSuppliers}/${m.totalSuppliers} suppliers active`} />
+      </div>
       <div className="grid lab">
         <div className="stack">
           <div className="card">
