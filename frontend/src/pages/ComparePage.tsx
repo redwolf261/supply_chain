@@ -15,13 +15,14 @@ export function ComparePage() {
   const lambda = config.lambda;
   const setLambda = (val: number) => updateConfig({ lambda: val });
   const [afterId, setAfterId] = useState('');
+  const [appliedStrategy, setAppliedStrategy] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'map' | 'topology'>('map');
   const [history, setHistory] = useState<ResultRow[]>([]);
 
   const selected = chosen ?? strategies;
-  // A comparison belongs to one network state: it is shown only while the scenario, its events and the
-  // recovery state are exactly as they were when it was computed.
-  const stateKey = [snapshot?.scenario.name, snapshot?.recoveryExecuted, ...(snapshot?.appliedEvents.map((e) => e.description) ?? [])].join('|');
+  // Keep the comparison visible across applying a recovery plan on the same disrupted scenario,
+  // and only invalidate when the scenario or applied disruptions actually change.
+  const stateKey = [snapshot?.scenario.name, ...(snapshot?.appliedEvents.map((e) => e.description) ?? [])].join('|');
   const response = comparison?.key === stateKey ? comparison.response : null;
   const rows = response?.results ?? [];
   const measured = rows.filter((r) => r.metrics);
@@ -45,6 +46,7 @@ export function ComparePage() {
     if (result) {
       setComparison({ key: stateKey, response: result });
       setAfterId('');
+      setAppliedStrategy(null);
       try { setHistory(await api.results()); } catch { /* history is optional */ }
     }
   };
@@ -60,7 +62,11 @@ export function ComparePage() {
   };
 
   const applyStrategyToLiveNetwork = async (strategy: string) => {
-    await runAlgorithm({ algorithm: strategy, execute: true, lambda });
+    const res = await runAlgorithm({ algorithm: strategy, execute: true, lambda });
+    if (res) {
+      setAfterId(strategy);
+      setAppliedStrategy(strategy);
+    }
   };
 
   const m = snapshot.metrics;
@@ -123,14 +129,18 @@ export function ComparePage() {
                       <td className="num">{memory(r.peakMemoryBytes)}</td>
                       <td>{r.feasible ? <span className="pill good">✓ valid</span> : <span className="pill bad">✕ invalid</span>}</td>
                       <td>
-                        <button
-                          className="btn small"
-                          disabled={busy}
-                          onClick={() => void applyStrategyToLiveNetwork(r.strategy)}
-                          title={`Apply ${titleCase(r.strategy)} to the live Network Operations state`}
-                        >
-                          Apply
-                        </button>
+                        {snapshot.recoveryExecuted && appliedStrategy === r.strategy ? (
+                          <span className="pill good">✓ Applied</span>
+                        ) : (
+                          <button
+                            className="btn small"
+                            disabled={busy}
+                            onClick={() => void applyStrategyToLiveNetwork(r.strategy)}
+                            title={`Apply ${titleCase(r.strategy)} to the live Network Operations state`}
+                          >
+                            Apply
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ) : (
@@ -181,7 +191,7 @@ export function ComparePage() {
                   </div>
                 </div>
                 <div className="grid cols-2">
-                  <div><div className="chart-title">Before (disrupted · Cost {money(m.totalCost)} · Unmet {money(m.unmetDemand)})</div>
+                  <div><div className="chart-title">Before (disrupted)</div>
                     {viewMode === 'map' ? (
                       <GeographicMap network={response.before} height={440} fitKey={`b${stateKey}`} />
                     ) : (
